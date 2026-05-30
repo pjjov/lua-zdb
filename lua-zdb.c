@@ -15,23 +15,23 @@
 
 #include <string.h>
 
-#define POOL_MT "zdb.ConnectionPool"
-#define CONN_MT "zdb.Connection"
+#define ConnectionPool_MT "zdb.ConnectionPool"
+#define Connection_MT "zdb.Connection"
 #define URL_MT "zdb.URL"
 
 typedef struct {
     void *handle;
 } LuaHandle;
 
-static ConnectionPool_T check_pool(lua_State *L, int idx) {
-    LuaHandle *ud = luaL_checkudata(L, idx, POOL_MT);
+static ConnectionPool_T check_ConnectionPool(lua_State *L, int idx) {
+    LuaHandle *ud = luaL_checkudata(L, idx, ConnectionPool_MT);
     if (!ud->handle)
         luaL_error(L, "ConnectionPool is already freed.");
     return ud->handle;
 }
 
-static Connection_T check_conn(lua_State *L, int idx) {
-    LuaHandle *ud = luaL_checkudata(L, idx, CONN_MT);
+static Connection_T check_Connection(lua_State *L, int idx) {
+    LuaHandle *ud = luaL_checkudata(L, idx, Connection_MT);
     if (!ud->handle)
         luaL_error(L, "Connection is already returned.");
     return ud->handle;
@@ -49,6 +49,53 @@ static int l_version(lua_State *L) {
     return 1;
 }
 
+#define SETTER__INT(DECL, TYPEDECL, CHECKTYPE, FN, META) \
+    static int DECL(lua_State *L) {                      \
+        TYPEDECL obj = CHECKTYPE(L, 1);                  \
+        int value = (int)luaL_checkinteger(L, 3);        \
+        FN(obj, value);                                  \
+        return 0;                                        \
+    }
+
+#define GETTER__INT(DECL, TYPEDECL, CHECKTYPE, FN, META) \
+    static int DECL(lua_State *L) {                      \
+        TYPEDECL obj = CHECKTYPE(L, 1);                  \
+        lua_pushinteger(L, FN(obj));                     \
+        return 1;                                        \
+    }
+
+#define GETTER__BOOL(DECL, TYPEDECL, CHECKTYPE, FN, META) \
+    static int DECL(lua_State *L) {                       \
+        TYPEDECL obj = CHECKTYPE(L, 1);                   \
+        lua_pushboolean(L, FN(obj));                      \
+        return 1;                                         \
+    }
+
+#define SETTER__HANDLE(DECL, TYPEDECL, CHECKTYPE, FN, META) \
+    static int DECL(lua_State *L) {                         \
+        LuaHandle *ud = luaL_checkudata(L, 1, META);        \
+        void *handle = lua_touserdata(L, 3);                \
+        ud->handle = handle;                                \
+        return 0;                                           \
+    }
+
+#define GETTER__HANDLE(DECL, TYPEDECL, CHECKTYPE, FN, META) \
+    static int DECL(lua_State *L) {                         \
+        TYPEDECL obj = CHECKTYPE(L, 1);                     \
+        lua_pushlightuserdata(L, obj);                      \
+        return 1;                                           \
+    }
+
+#define SETTER(KIND, TYPE, FN)                                          \
+    SETTER__##KIND(                                                     \
+        l_##TYPE##_##FN, TYPE##_T, check_##TYPE, TYPE##_##FN, TYPE##_MT \
+    )
+
+#define GETTER(KIND, TYPE, FN)                                          \
+    GETTER__##KIND(                                                     \
+        l_##TYPE##_##FN, TYPE##_T, check_##TYPE, TYPE##_##FN, TYPE##_MT \
+    )
+
 /*
 --------------
 ConnectionPool
@@ -56,7 +103,7 @@ ConnectionPool
 */
 
 /* zdb.ConnectionPool(url) -> pool */
-static int l_pool_new(lua_State *L) {
+static int l_ConnectionPool_new(lua_State *L) {
     const char *url_str = luaL_checkstring(L, 1);
     ConnectionPool_T pool;
     URL_T url;
@@ -69,13 +116,13 @@ static int l_pool_new(lua_State *L) {
         return luaL_error(L, "Failed to create ConnectionPool");
     }
 
-    push_handle(L, pool, POOL_MT);
+    push_handle(L, pool, ConnectionPool_MT);
     return 1;
 }
 
 /* pool:free() */
-static int l_pool_free(lua_State *L) {
-    LuaHandle *ud = luaL_checkudata(L, 1, POOL_MT);
+static int l_ConnectionPool_free(lua_State *L) {
+    LuaHandle *ud = luaL_checkudata(L, 1, ConnectionPool_MT);
 
     if (ud->handle) {
         ConnectionPool_free((ConnectionPool_T *)&ud->handle);
@@ -85,11 +132,13 @@ static int l_pool_free(lua_State *L) {
     return 0;
 }
 
-static int l_pool__gc(lua_State *L) { return l_pool_free(L); }
+static int l_ConnectionPool__gc(lua_State *L) {
+    return l_ConnectionPool_free(L);
+}
 
 /* pool.type -> string */
-static int l_pool_getType(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
+static int l_ConnectionPool_getType(lua_State *L) {
+    ConnectionPool_T pool = check_ConnectionPool(L, 1);
 
     switch (ConnectionPool_getType(pool)) {
         /* clang-format off */
@@ -105,83 +154,30 @@ static int l_pool_getType(lua_State *L) {
 }
 
 /* pool.url -> url userdata */
-static int l_pool_getURL(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
+static int l_ConnectionPool_getURL(lua_State *L) {
+    ConnectionPool_T pool = check_ConnectionPool(L, 1);
     URL_T url = ConnectionPool_getURL(pool);
     push_handle(L, url, URL_MT);
     return 1;
 }
 
-/* pool.initial = number */
-static int l_pool_setInitialConnections(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
-    int n = (int)luaL_checkinteger(L, 3);
-    ConnectionPool_setInitialConnections(pool, n);
-    return 0;
-}
-
-/* pool.initial */
-static int l_pool_getInitialConnections(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
-    lua_pushinteger(L, ConnectionPool_getInitialConnections(pool));
-    return 1;
-}
-
-/* pool.maximum = number */
-static int l_pool_setMaxConnections(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
-    int n = (int)luaL_checkinteger(L, 3);
-    ConnectionPool_setMaxConnections(pool, n);
-    return 0;
-}
-
-/* pool.maximum */
-static int l_pool_getMaxConnections(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
-    lua_pushinteger(L, ConnectionPool_getMaxConnections(pool));
-    return 1;
-}
-
-/* pool.timeout = seconds */
-static int l_pool_setConnectionTimeout(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
-    int t = (int)luaL_checkinteger(L, 3);
-    ConnectionPool_setConnectionTimeout(pool, t);
-    return 0;
-}
-
-/* pool.timeout */
-static int l_pool_getConnectionTimeout(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
-    lua_pushinteger(L, ConnectionPool_getConnectionTimeout(pool));
-    return 1;
-}
-
-/* pool.reaper = interval */
-static int l_pool_setReaper(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
-    int interval = (int)luaL_checkinteger(L, 3);
-    ConnectionPool_setReaper(pool, interval);
-    return 0;
-}
-
 /* pool:start() */
-static int l_pool_start(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
+static int l_ConnectionPool_start(lua_State *L) {
+    ConnectionPool_T pool = check_ConnectionPool(L, 1);
     ConnectionPool_start(pool);
     return 0;
 }
 
 /* pool:stop() */
-static int l_pool_stop(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
+static int l_ConnectionPool_stop(lua_State *L) {
+    ConnectionPool_T pool = check_ConnectionPool(L, 1);
     ConnectionPool_stop(pool);
     return 0;
 }
 
 /* pool:try_connect() -> Connection | nil */
-static int l_pool_getConnection(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
+static int l_ConnectionPool_getConnection(lua_State *L) {
+    ConnectionPool_T pool = check_ConnectionPool(L, 1);
     Connection_T c;
 
     if (!(c = ConnectionPool_getConnection(pool))) {
@@ -189,13 +185,13 @@ static int l_pool_getConnection(lua_State *L) {
         return 1;
     }
 
-    push_handle(L, c, CONN_MT);
+    push_handle(L, c, Connection_MT);
     return 1;
 }
 
 /* pool:connect() -> Connection */
-static int l_pool_getConnectionOrException(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
+static int l_ConnectionPool_getConnectionOrException(lua_State *L) {
+    ConnectionPool_T pool = check_ConnectionPool(L, 1);
     Connection_T c = NULL;
 
     TRY c = ConnectionPool_getConnectionOrException(pool);
@@ -205,14 +201,14 @@ static int l_pool_getConnectionOrException(lua_State *L) {
     );
     END_TRY;
 
-    push_handle(L, c, CONN_MT);
+    push_handle(L, c, Connection_MT);
     return 1;
 }
 
 /* pool:return(conn) */
-static int l_pool_returnConnection(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
-    Connection_T conn = check_conn(L, 2);
+static int l_ConnectionPool_returnConnection(lua_State *L) {
+    ConnectionPool_T pool = check_ConnectionPool(L, 1);
+    Connection_T conn = check_Connection(L, 2);
     ConnectionPool_returnConnection(pool, conn);
 
     LuaHandle *ud = lua_touserdata(L, 2);
@@ -221,56 +217,33 @@ static int l_pool_returnConnection(lua_State *L) {
 }
 
 /* pool:reap() -> n */
-static int l_pool_reapConnections(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
+static int l_ConnectionPool_reapConnections(lua_State *L) {
+    ConnectionPool_T pool = check_ConnectionPool(L, 1);
     lua_pushinteger(L, ConnectionPool_reapConnections(pool));
     return 1;
 }
 
-/* pool.size */
-static int l_pool_size(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
-    lua_pushinteger(L, ConnectionPool_size(pool));
-    return 1;
-}
-
-/* pool.active */
-static int l_pool_active(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
-    lua_pushinteger(L, ConnectionPool_active(pool));
-    return 1;
-}
-
-/* pool.full */
-static int l_pool_isFull(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
-    lua_pushboolean(L, (int)ConnectionPool_isFull(pool));
-    return 1;
-}
-
-/* pool.handle */
-static int l_pool_getHandle(lua_State *L) {
-    ConnectionPool_T pool = check_pool(L, 1);
-    lua_pushlightuserdata(L, pool);
-    return 1;
-}
-
-/* Old handle is not freed! */
-static int l_pool_setHandle(lua_State *L) {
-    LuaHandle *ud = luaL_checkudata(L, 1, POOL_MT);
-    void *handle = lua_touserdata(L, 3);
-    ud->handle = handle;
-    return 0;
-}
-
-static int l_pool__tostring(lua_State *L) {
-    LuaHandle *ud = luaL_checkudata(L, 1, POOL_MT);
+static int l_ConnectionPool__tostring(lua_State *L) {
+    LuaHandle *ud = luaL_checkudata(L, 1, ConnectionPool_MT);
     if (ud->handle)
         lua_pushfstring(L, "ConnectionPool(%p)", (void *)ud->handle);
     else
         lua_pushliteral(L, "ConnectionPool(freed)");
     return 1;
 }
+
+SETTER(INT, ConnectionPool, setInitialConnections)
+SETTER(INT, ConnectionPool, setMaxConnections)
+SETTER(INT, ConnectionPool, setConnectionTimeout)
+SETTER(INT, ConnectionPool, setReaper)
+SETTER(HANDLE, ConnectionPool, setHandle)
+GETTER(INT, ConnectionPool, getInitialConnections)
+GETTER(INT, ConnectionPool, getMaxConnections)
+GETTER(INT, ConnectionPool, getConnectionTimeout)
+GETTER(INT, ConnectionPool, size)
+GETTER(INT, ConnectionPool, active)
+GETTER(BOOL, ConnectionPool, isFull)
+GETTER(HANDLE, ConnectionPool, getHandle)
 
 static int call_method(lua_State *L, const char *obj, luaL_Reg *methods) {
     const char *str = luaL_checkstring(L, 2);
@@ -279,33 +252,33 @@ static int call_method(lua_State *L, const char *obj, luaL_Reg *methods) {
         if (0 == strcmp(str, methods[i].name))
             return methods[i].func(L);
 
-    return luaL_error(L, "Unknown %s getter function '%s'.", obj, str);
+    return luaL_error(L, "Unknown %s method '%s'.", obj, str);
 }
 
-static int l_pool__index(lua_State *L) {
+static int l_ConnectionPool__index(lua_State *L) {
     static luaL_Reg getters[] = {
-        { "type", l_pool_getType },
-        { "url", l_pool_getURL },
-        { "initial", l_pool_getInitialConnections },
-        { "maximum", l_pool_getMaxConnections },
-        { "timeout", l_pool_getConnectionTimeout },
-        { "size", l_pool_size },
-        { "active", l_pool_active },
-        { "full", l_pool_isFull },
-        { "handle", l_pool_getHandle },
+        { "type", l_ConnectionPool_getType },
+        { "url", l_ConnectionPool_getURL },
+        { "initial", l_ConnectionPool_getInitialConnections },
+        { "maximum", l_ConnectionPool_getMaxConnections },
+        { "timeout", l_ConnectionPool_getConnectionTimeout },
+        { "size", l_ConnectionPool_size },
+        { "active", l_ConnectionPool_active },
+        { "full", l_ConnectionPool_isFull },
+        { "handle", l_ConnectionPool_getHandle },
         { 0 },
     };
 
     return call_method(L, "ConnectionPool_T", getters);
 }
 
-static int l_pool__newindex(lua_State *L) {
+static int l_ConnectionPool__newindex(lua_State *L) {
     static luaL_Reg setters[] = {
-        { "initial", l_pool_setInitialConnections },
-        { "maximum", l_pool_setMaxConnections },
-        { "timeout", l_pool_setConnectionTimeout },
-        { "reaper", l_pool_setReaper },
-        { "handle", l_pool_setHandle },
+        { "initial", l_ConnectionPool_setInitialConnections },
+        { "maximum", l_ConnectionPool_setMaxConnections },
+        { "timeout", l_ConnectionPool_setConnectionTimeout },
+        { "reaper", l_ConnectionPool_setReaper },
+        { "handle", l_ConnectionPool_setHandle },
         { 0 },
     };
 
@@ -313,16 +286,16 @@ static int l_pool__newindex(lua_State *L) {
 }
 
 static const luaL_Reg pool_methods[] = {
-    { "try_connect", l_pool_getConnection },
-    { "connect", l_pool_getConnectionOrException },
-    { "free", l_pool_free },
-    { "start", l_pool_start },
-    { "stop", l_pool_stop },
-    { "return", l_pool_returnConnection },
-    { "reap", l_pool_reapConnections },
-    { "__tostring", l_pool__tostring },
-    { "__gc", l_pool__gc },
-    { "__index", l_pool__index },
-    { "__newindex", l_pool__newindex },
+    { "try_connect", l_ConnectionPool_getConnection },
+    { "connect", l_ConnectionPool_getConnectionOrException },
+    { "free", l_ConnectionPool_free },
+    { "start", l_ConnectionPool_start },
+    { "stop", l_ConnectionPool_stop },
+    { "return", l_ConnectionPool_returnConnection },
+    { "reap", l_ConnectionPool_reapConnections },
+    { "__tostring", l_ConnectionPool__tostring },
+    { "__gc", l_ConnectionPool__gc },
+    { "__index", l_ConnectionPool__index },
+    { "__newindex", l_ConnectionPool__newindex },
     { NULL, NULL }
 };
