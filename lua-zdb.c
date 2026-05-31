@@ -13,6 +13,7 @@
 
 #include <zdb/zdb.h>
 
+#include <stdlib.h>
 #include <string.h>
 
 #define ConnectionPool_MT "zdb.ConnectionPool"
@@ -47,6 +48,13 @@ static ResultSet_T check_ResultSet(lua_State *L, int idx) {
     LuaHandle *ud = luaL_checkudata(L, idx, ResultSet_MT);
     if (!ud->handle)
         luaL_error(L, "ResultSet is already returned.");
+    return ud->handle;
+}
+
+static URL_T check_URL(lua_State *L, int idx) {
+    LuaHandle *ud = luaL_checkudata(L, idx, URL_MT);
+    if (!ud->handle)
+        luaL_error(L, "URL is already returned.");
     return ud->handle;
 }
 
@@ -345,7 +353,7 @@ static int l_ConnectionPool__newindex(lua_State *L) {
     return call_method(L, "ConnectionPool_T", setters);
 }
 
-static const luaL_Reg pool_methods[] = {
+static const luaL_Reg ConnectionPool_methods[] = {
     { "try_connect", l_ConnectionPool_getConnection },
     { "connect", l_ConnectionPool_getConnectionOrException },
     { "free", l_ConnectionPool_free },
@@ -537,6 +545,12 @@ static const luaL_Reg Connection_methods[] = {
     { NULL, NULL }
 };
 
+/*
+---------
+ResultSet
+---------
+*/
+
 static int l_ResultSet_columns(lua_State *L) {
     ResultSet_T obj = check_ResultSet(L, 1);
 
@@ -671,3 +685,130 @@ static const luaL_Reg ResultSet_methods[] = {
     { "__newindex", l_Connection__newindex },
     { NULL, NULL }
 };
+
+/*
+---
+URL
+---
+*/
+
+GETTER(STRING, URL, getProtocol)
+GETTER(STRING, URL, getUser)
+GETTER(STRING, URL, getPassword)
+GETTER(STRING, URL, getHost)
+GETTER(INT, URL, getPort)
+GETTER(STRING, URL, getPath)
+GETTER(STRING, URL, getQueryString)
+GETTER(HANDLE, URL, getHandle)
+SETTER(HANDLE, URL, setHandle)
+
+static int l_URL_parameters(lua_State *L) {
+    URL_T url = check_URL(L, 1);
+    const char **names;
+    lua_newtable(L);
+
+    if (!(names = URL_getParameterNames(url)))
+        return 1;
+
+    for (const char **p = names; *p; ++p) {
+        const char *name = *p;
+        const char *value = URL_getParameter(url, name);
+
+        lua_pushstring(L, value ? value : "");
+        lua_setfield(L, -2, name);
+    }
+
+    return 1;
+}
+
+static int l_escape(lua_State *L) {
+    const char *str = luaL_checkstring(L, 1);
+    char *escaped;
+
+    if (!(escaped = URL_escape(str))) {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    lua_pushstring(L, escaped);
+    free(escaped);
+    return 1;
+}
+
+static int l_unescape(lua_State *L) {
+    char *buf;
+    size_t len;
+
+    const char *s = luaL_checklstring(L, 1, &len);
+
+    if (!(buf = malloc(len + 1)))
+        return luaL_error(L, "Out of memory!");
+
+    memcpy(buf, s, len + 1);
+    URL_unescape(buf);
+
+    lua_pushstring(L, buf);
+    free(buf);
+    return 1;
+}
+
+static int l_URL__index(lua_State *L) {
+    static luaL_Reg getters[] = {
+        { "protocol", l_URL_getProtocol }, { "user", l_URL_getUser },
+        { "password", l_URL_getPassword }, { "host", l_URL_getHost },
+        { "port", l_URL_getPort },         { "path", l_URL_getPath },
+        { "query", l_URL_getQueryString }, { "params", l_URL_parameters },
+        { "handle", l_URL_getHandle },     { 0 },
+    };
+
+    return call_method(L, "Connection_T", getters);
+}
+
+static int l_URL__newindex(lua_State *L) {
+    static luaL_Reg setters[] = {
+        { "handle", l_URL_setHandle },
+        { 0 },
+    };
+
+    return call_method(L, "Connection_T", setters);
+}
+
+static const luaL_Reg URL_methods[] = {
+    { "__index", l_Connection__index },
+    { "__newindex", l_Connection__newindex },
+    { NULL, NULL },
+};
+
+/*
+------
+Module
+------
+*/
+
+static const luaL_Reg module_funcs[] = {
+    { "new", l_ConnectionPool_new },
+    { "version", l_version },
+    { "escape", l_escape },
+    { "unescape", l_unescape },
+    { NULL, NULL },
+};
+
+static void create_metatable(
+    lua_State *L, const char *name, const luaL_Reg *methods
+) {
+    luaL_newmetatable(L, name);
+    lua_pushvalue(L, -1);
+    lua_setfield(L, -2, "__index"); /* mt.__index = mt */
+    luaL_setfuncs(L, methods, 0);
+    lua_pop(L, 1);
+}
+
+int luaopen_zdb(lua_State *L) {
+    create_metatable(L, ConnectionPool_MT, ConnectionPool_methods);
+    create_metatable(L, Connection_MT, Connection_methods);
+    create_metatable(L, ResultSet_MT, ResultSet_methods);
+    create_metatable(L, URL_MT, URL_methods);
+
+    luaL_newlib(L, module_funcs);
+    return 1;
+}
