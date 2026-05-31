@@ -182,24 +182,6 @@ ConnectionPool
 --------------
 */
 
-/* zdb.ConnectionPool(url) -> pool */
-static int l_ConnectionPool_new(lua_State *L) {
-    const char *url_str = luaL_checkstring(L, 1);
-    ConnectionPool_T pool;
-    URL_T url;
-
-    if (!(url = URL_new(url_str)))
-        return luaL_error(L, "Failed to parse URL: %s", url_str);
-
-    if (!(pool = ConnectionPool_new(url))) {
-        URL_free(&url);
-        return luaL_error(L, "Failed to create ConnectionPool");
-    }
-
-    push_handle(L, pool, ConnectionPool_MT);
-    return 1;
-}
-
 /* pool:free() */
 static int l_ConnectionPool_free(lua_State *L) {
     LuaHandle *ud = luaL_checkudata(L, 1, ConnectionPool_MT);
@@ -427,6 +409,21 @@ static int l_Connection_query(lua_State *L) {
     return luaL_error(L, "Unimplemented");
 }
 
+static int l_Connection_prepare(lua_State *L) {
+    Connection_T obj = check_Connection(L, 1);
+    const char *sql = luaL_checkstring(L, 2);
+    PreparedStatement_T out;
+
+    TRY out = Connection_prepareStatement(obj, sql);
+    ELSE luaL_error(
+        L, "Failed to prepare statement: %s", Exception_frame.message
+    );
+    END_TRY;
+
+    push_handle(L, out, PreparedStatement_MT);
+    return 1;
+}
+
 static int l_Connection_ping(lua_State *L) {
     Connection_T obj = check_Connection(L, 1);
     lua_pushboolean(L, Connection_ping(obj));
@@ -522,6 +519,7 @@ static const luaL_Reg Connection_methods[] = {
     { "ping", l_Connection_ping },
     { "commit", l_Connection_commit },
     { "rollback", l_Connection_rollback },
+    { "prepare", l_Connection_prepare },
     { "execute", l_Connection_execute },
     { "query", l_Connection_query },
     { "clear", l_Connection_clear },
@@ -856,16 +854,71 @@ static const luaL_Reg PreparedStatement_methods[] = {
 };
 
 /*
+------------
+Constructors
+------------
+*/
+
+static int l_ConnectionPool_new(lua_State *L) {
+    if (lua_islightuserdata(L, 1)) {
+        push_handle(L, lua_touserdata(L, 1), ConnectionPool_MT);
+        return 1;
+    }
+
+    const char *url_str = luaL_checkstring(L, 1);
+    ConnectionPool_T pool;
+    URL_T url;
+
+    if (!(url = URL_new(url_str)))
+        return luaL_error(L, "Failed to parse URL: %s", url_str);
+
+    if (!(pool = ConnectionPool_new(url))) {
+        URL_free(&url);
+        return luaL_error(L, "Failed to create ConnectionPool");
+    }
+
+    push_handle(L, pool, ConnectionPool_MT);
+    return 1;
+}
+
+static int wrap_handle(lua_State *L, const char *mt) {
+    if (lua_islightuserdata(L, 1))
+        return luaL_error(L, "Expected light userdata!");
+
+    push_handle(L, lua_touserdata(L, 1), mt);
+    return 1;
+}
+
+static int l_Connection_new(lua_State *L) {
+    return wrap_handle(L, Connection_MT);
+}
+
+static int l_ResultSet_new(lua_State *L) {
+    return wrap_handle(L, ResultSet_MT);
+}
+
+static int l_PreparedStatement_new(lua_State *L) {
+    return wrap_handle(L, PreparedStatement_MT);
+}
+
+static int l_URL_new(lua_State *L) { return wrap_handle(L, URL_MT); }
+
+/*
 ------
 Module
 ------
 */
 
 static const luaL_Reg module_funcs[] = {
-    { "new", l_ConnectionPool_new },
+    { "ConnectionPool", l_ConnectionPool_new },
+    { "Connection", l_Connection_new },
+    { "ResultSet", l_ResultSet_new },
+    { "PreparedStatement", l_PreparedStatement_new },
+    { "URL", l_URL_new },
     { "version", l_version },
     { "escape", l_escape },
     { "unescape", l_unescape },
+    { "is_supported", l_isSupported },
     { NULL, NULL },
 };
 
@@ -883,6 +936,7 @@ int luaopen_zdb(lua_State *L) {
     create_metatable(L, ConnectionPool_MT, ConnectionPool_methods);
     create_metatable(L, Connection_MT, Connection_methods);
     create_metatable(L, ResultSet_MT, ResultSet_methods);
+    create_metatable(L, PreparedStatement_MT, PreparedStatement_methods);
     create_metatable(L, URL_MT, URL_methods);
 
     luaL_newlib(L, module_funcs);
