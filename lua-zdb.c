@@ -19,6 +19,7 @@
 #define ConnectionPool_MT "zdb.ConnectionPool"
 #define Connection_MT "zdb.Connection"
 #define ResultSet_MT "zdb.ResultSet"
+#define PreparedStatement_MT "zdb.PreparedStatement"
 #define URL_MT "zdb.URL"
 
 typedef struct {
@@ -30,33 +31,19 @@ typedef struct {
     int value;
 } EnumMap;
 
-static ConnectionPool_T check_ConnectionPool(lua_State *L, int idx) {
-    LuaHandle *ud = luaL_checkudata(L, idx, ConnectionPool_MT);
-    if (!ud->handle)
-        luaL_error(L, "ConnectionPool is already freed.");
-    return ud->handle;
-}
+#define IMPL_CHECK(TYPE)                                    \
+    static TYPE##_T check_##TYPE(lua_State *L, int idx) {   \
+        LuaHandle *ud = luaL_checkudata(L, idx, TYPE##_MT); \
+        if (!ud->handle)                                    \
+            luaL_error(L, #TYPE " is already freed.");      \
+        return ud->handle;                                  \
+    }
 
-static Connection_T check_Connection(lua_State *L, int idx) {
-    LuaHandle *ud = luaL_checkudata(L, idx, Connection_MT);
-    if (!ud->handle)
-        luaL_error(L, "Connection is already returned.");
-    return ud->handle;
-}
-
-static ResultSet_T check_ResultSet(lua_State *L, int idx) {
-    LuaHandle *ud = luaL_checkudata(L, idx, ResultSet_MT);
-    if (!ud->handle)
-        luaL_error(L, "ResultSet is already returned.");
-    return ud->handle;
-}
-
-static URL_T check_URL(lua_State *L, int idx) {
-    LuaHandle *ud = luaL_checkudata(L, idx, URL_MT);
-    if (!ud->handle)
-        luaL_error(L, "URL is already returned.");
-    return ud->handle;
-}
+IMPL_CHECK(ConnectionPool)
+IMPL_CHECK(Connection)
+IMPL_CHECK(ResultSet)
+IMPL_CHECK(PreparedStatement)
+IMPL_CHECK(URL)
 
 static void push_handle(lua_State *L, void *handle, const char *meta) {
     LuaHandle *ud = lua_newuserdata(L, sizeof(*ud));
@@ -675,15 +662,15 @@ static int l_ResultSet__newindex(lua_State *L) {
         { 0 },
     };
 
-    return call_method(L, "Connection_T", setters);
+    return call_method(L, "ResultSet_T", setters);
 }
 
 static const luaL_Reg ResultSet_methods[] = {
     { "next", l_ResultSet_next },
     { "iter", l_ResultSet_iter },
-    { "__index", l_Connection__index },
-    { "__newindex", l_Connection__newindex },
-    { NULL, NULL }
+    { "__index", l_ResultSet__index },
+    { "__newindex", l_ResultSet__newindex },
+    { NULL, NULL },
 };
 
 /*
@@ -761,7 +748,7 @@ static int l_URL__index(lua_State *L) {
         { "handle", l_URL_getHandle },     { 0 },
     };
 
-    return call_method(L, "Connection_T", getters);
+    return call_method(L, "URL_T", getters);
 }
 
 static int l_URL__newindex(lua_State *L) {
@@ -774,9 +761,98 @@ static int l_URL__newindex(lua_State *L) {
 }
 
 static const luaL_Reg URL_methods[] = {
-    { "__index", l_Connection__index },
-    { "__newindex", l_Connection__newindex },
+    { "__index", l_URL__index },
+    { "__newindex", l_URL__newindex },
     { NULL, NULL },
+};
+
+/*
+-----------------
+PreparedStatement
+-----------------
+*/
+
+GETTER(INT, PreparedStatement, rowsChanged)
+GETTER(HANDLE, PreparedStatement, getHandle)
+SETTER(HANDLE, PreparedStatement, setHandle)
+
+static int l_PreparedStatement__newindex(lua_State *L) {
+    PreparedStatement_T obj = check_PreparedStatement(L, 1);
+
+    if (lua_type(L, 2) == LUA_TSTRING) {
+        if (0 == strcmp(lua_tostring(L, 2), "handle"))
+            return l_PreparedStatement_setHandle(L);
+    }
+
+    int index = luaL_checkinteger(L, 2);
+    int type = lua_type(L, 3);
+
+    TRY switch (type) {
+    case LUA_TSTRING: {
+        size_t len;
+        const char *str = lua_tolstring(L, 3, &len);
+
+        PreparedStatement_setSString(obj, index, str, len);
+        break;
+    }
+    case LUA_TNUMBER:
+        PreparedStatement_setDouble(obj, 3, lua_tonumber(L, 3));
+        break;
+    case LUA_TBOOLEAN:
+        PreparedStatement_setInt(obj, 3, lua_toboolean(L, 3));
+        break;
+    case LUA_TNIL:
+        PreparedStatement_setNull(obj, 3);
+        break;
+    default:
+        luaL_error(L, "Unsupported type for PreparedStatement.");
+    }
+    ELSE luaL_error(L, "Unable to set parameter: %s", Exception_frame.message);
+    END_TRY;
+
+    return 0;
+}
+
+static int l_PreparedStatement_execute(lua_State *L) {
+    PreparedStatement_T obj = check_PreparedStatement(L, 1);
+    TRY PreparedStatement_execute(obj);
+    ELSE luaL_error(
+        L, "Unable to execute statement: %s", Exception_frame.message
+    );
+    END_TRY;
+    return 0;
+}
+
+static int l_PreparedStatement_query(lua_State *L) {
+    PreparedStatement_T obj = check_PreparedStatement(L, 1);
+    ResultSet_T *result;
+
+    TRY result = PreparedStatement_executeQuery(obj);
+    ELSE luaL_error(
+        L, "Unable to execute statement: %s", Exception_frame.message
+    );
+    END_TRY;
+
+    push_handle(L, result, ResultSet_MT);
+    return 1;
+}
+
+static int l_PreparedStatement__index(lua_State *L) {
+    static luaL_Reg getters[] = {
+        { "rows_changed", l_PreparedStatement_rowsChanged },
+        { "handle", l_PreparedStatement_getHandle },
+        { 0 },
+    };
+
+    return call_method(L, "PreparedStatement_T", getters);
+}
+
+static const luaL_Reg PreparedStatement_methods[] = {
+    { "execute", l_PreparedStatement_execute },
+    { "query", l_PreparedStatement_query },
+    { "__index", l_PreparedStatement__index },
+    { "__newindex", l_PreparedStatement__newindex },
+    { NULL, NULL }
 };
 
 /*
