@@ -17,6 +17,7 @@
 
 #define ConnectionPool_MT "zdb.ConnectionPool"
 #define Connection_MT "zdb.Connection"
+#define ResultSet_MT "zdb.ResultSet"
 #define URL_MT "zdb.URL"
 
 typedef struct {
@@ -39,6 +40,13 @@ static Connection_T check_Connection(lua_State *L, int idx) {
     LuaHandle *ud = luaL_checkudata(L, idx, Connection_MT);
     if (!ud->handle)
         luaL_error(L, "Connection is already returned.");
+    return ud->handle;
+}
+
+static ResultSet_T check_ResultSet(lua_State *L, int idx) {
+    LuaHandle *ud = luaL_checkudata(L, idx, ResultSet_MT);
+    if (!ud->handle)
+        luaL_error(L, "ResultSet is already returned.");
     return ud->handle;
 }
 
@@ -375,7 +383,7 @@ static int l_Connection_setFetchSize(lua_State *L) {
     return 0;
 }
 
-static int l_Connection_beginTransaction(lua_State *L) {
+static int l_Connection_transaction(lua_State *L) {
     Connection_T obj = check_Connection(L, 1);
     lua_CFunction func = lua_tocfunction(L, 2);
     int type = TRANSACTION_DEFAULT;
@@ -487,15 +495,14 @@ GETTER(HANDLE, Connection, getHandle)
 
 static int l_Connection__index(lua_State *L) {
     static luaL_Reg getters[] = {
-        { "getQueryTimeout", l_Connection_getQueryTimeout },
-        { "getMaxRows", l_Connection_getMaxRows },
-        { "getFetchSize", l_Connection_getFetchSize },
-        { "getURL", l_Connection_getURL },
-        { "getLastError", l_Connection_getLastError },
-        { "lastRowId", l_Connection_lastRowId },
-        { "rowsChanged", l_Connection_rowsChanged },
-        { "inTransaction", l_Connection_inTransaction },
-        { "ping", l_Connection_ping },
+        { "timeout", l_Connection_getQueryTimeout },
+        { "maximum", l_Connection_getMaxRows },
+        { "fetch_size", l_Connection_getFetchSize },
+        { "url", l_Connection_getURL },
+        { "error", l_Connection_getLastError },
+        { "last_row", l_Connection_lastRowId },
+        { "rows_changed", l_Connection_rowsChanged },
+        { "in_transaction", l_Connection_inTransaction },
         { "handle", l_Connection_getHandle },
         { 0 },
     };
@@ -505,13 +512,9 @@ static int l_Connection__index(lua_State *L) {
 
 static int l_Connection__newindex(lua_State *L) {
     static luaL_Reg setters[] = {
-        { "setQueryTimeout", l_Connection_setQueryTimeout },
-        { "setMaxRows", l_Connection_setMaxRows },
-        { "setFetchSize", l_Connection_setFetchSize },
-        { "clear", l_Connection_clear },
-        { "commit", l_Connection_commit },
-        { "rollback", l_Connection_rollback },
-        { "setHandle", l_Connection_setHandle },
+        { "timeout", l_Connection_setQueryTimeout },
+        { "maximum", l_Connection_setMaxRows },
+        { "fetch_size", l_Connection_setFetchSize },
         { "handle", l_Connection_setHandle },
         { 0 },
     };
@@ -521,12 +524,149 @@ static int l_Connection__newindex(lua_State *L) {
 
 static const luaL_Reg Connection_methods[] = {
     { "transaction", l_Connection_transaction },
+    { "ping", l_Connection_ping },
     { "commit", l_Connection_commit },
     { "rollback", l_Connection_rollback },
     { "execute", l_Connection_execute },
     { "query", l_Connection_query },
+    { "clear", l_Connection_clear },
     { "close", l_Connection_close },
     { "__gc", l_Connection__gc },
+    { "__index", l_Connection__index },
+    { "__newindex", l_Connection__newindex },
+    { NULL, NULL }
+};
+
+static int l_ResultSet_columns(lua_State *L) {
+    ResultSet_T obj = check_ResultSet(L, 1);
+
+    int count = ResultSet_getColumnCount(obj);
+
+    lua_createtable(L, 0, count + 1);
+    lua_pushinteger(L, count);
+    lua_rawseti(L, -2, 0);
+
+    for (int i = 1; i <= count; i++) {
+        const char *name = NULL;
+        int size = 0;
+
+        TRY name = ResultSet_getColumnName(obj, i);
+        size = ResultSet_getColumnSize(obj, i);
+        CATCH(SQLException)
+        lua_pop(L, 1);
+        luaL_error(
+            L,
+            "ResultSet: failed reading column %d: %s",
+            i,
+            Exception_frame.message
+        );
+        END_TRY;
+
+        if (!name) {
+            lua_pop(L, 1);
+            luaL_error(L, "ResultSet: column %d returned a NULL name", i);
+        }
+
+        lua_createtable(L, 0, 2);
+
+        lua_pushinteger(L, i);
+        lua_setfield(L, -2, "index");
+
+        lua_pushinteger(L, size);
+        lua_setfield(L, -2, "size");
+
+        lua_setfield(L, -2, name);
+    }
+
+    return 1;
+}
+
+static int l_ResultSet_setFetchSize(lua_State *L) {
+    ResultSet_T obj = check_ResultSet(L, 1);
+    int value = (int)luaL_checkinteger(L, 3);
+
+    if (value <= 0)
+        return luaL_error(L, "Fetch size must larger than 0.");
+
+    TRY ResultSet_setFetchSize(obj, value);
+    ELSE luaL_error(
+        L, "ResultSet failed to set fetch size: %s", Exception_frame.message
+    );
+    END_TRY;
+
+    return 0;
+}
+
+static int l_ResultSet_next(lua_State *L) {
+    ResultSet_T obj = check_ResultSet(L, 1);
+    TRY if (!ResultSet_next(obj)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    ELSE luaL_error(
+        L, "ResultSet failed to fetch next row: %s", Exception_frame.message
+    );
+    END_TRY;
+
+    int count = ResultSet_getColumnCount(obj);
+    lua_createtable(L, count, count);
+
+    for (int i = 1; i <= count; i++) {
+        const char *name = ResultSet_getColumnName(obj, i);
+        const char *value = ResultSet_getString(obj, i);
+
+        if (value)
+            lua_pushstring(L, value);
+        else
+            lua_pushboolean(L, 0); /* represent SQL NULL as false */
+        lua_rawseti(L, -2, i);
+
+        lua_pushstring(L, name);
+        if (value)
+            lua_pushstring(L, value);
+        else
+            lua_pushboolean(L, 0);
+        lua_rawset(L, -3);
+    }
+
+    return 1; /* the table is on top of the stack */
+}
+
+static int l_ResultSet_iter(lua_State *L) {
+    luaL_checkudata(L, 1, ResultSet_MT);
+    lua_pushcfunction(L, l_ResultSet_next);
+    lua_pushnil(L);
+    return 3;
+}
+
+SETTER(HANDLE, ResultSet, setHandle)
+GETTER(HANDLE, ResultSet, getHandle)
+GETTER(INT, ResultSet, getFetchSize)
+
+static int l_ResultSet__index(lua_State *L) {
+    static luaL_Reg getters[] = {
+        { "columns", l_ResultSet_columns },
+        { "getFetchSize", l_ResultSet_getFetchSize },
+        { "handle", l_ResultSet_getHandle },
+        { 0 },
+    };
+
+    return call_method(L, "Connection_T", getters);
+}
+
+static int l_ResultSet__newindex(lua_State *L) {
+    static luaL_Reg setters[] = {
+        { "setFetchSize", l_ResultSet_setFetchSize },
+        { "handle", l_ResultSet_setHandle },
+        { 0 },
+    };
+
+    return call_method(L, "Connection_T", setters);
+}
+
+static const luaL_Reg ResultSet_methods[] = {
+    { "next", l_ResultSet_next },
+    { "iter", l_ResultSet_iter },
     { "__index", l_Connection__index },
     { "__newindex", l_Connection__newindex },
     { NULL, NULL }
