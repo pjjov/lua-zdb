@@ -23,6 +23,11 @@ typedef struct {
     void *handle;
 } LuaHandle;
 
+typedef struct {
+    const char *name;
+    int value;
+} EnumMap;
+
 static ConnectionPool_T check_ConnectionPool(lua_State *L, int idx) {
     LuaHandle *ud = luaL_checkudata(L, idx, ConnectionPool_MT);
     if (!ud->handle)
@@ -44,10 +49,41 @@ static void push_handle(lua_State *L, void *handle, const char *meta) {
     lua_setmetatable(L, -2);
 }
 
+static int call_method(lua_State *L, const char *obj, luaL_Reg *methods) {
+    const char *str = luaL_checkstring(L, 2);
+
+    for (int i = 0; methods[i].name; i++)
+        if (0 == strcmp(str, methods[i].name))
+            return methods[i].func(L);
+
+    return luaL_error(L, "Unknown %s method '%s'.", obj, str);
+}
+
+static int map_enum(const char *name, EnumMap *map) {
+    for (int i = 0; map[i].name; i++)
+        if (0 == strcmp(name, map[i].name))
+            return i;
+    return -1;
+}
+
+static const char *map_enum_name(int value, EnumMap *map) {
+    for (int i = 0; map[i].name; i++)
+        if (value == map[i].value)
+            return map[i].name;
+    return NULL;
+}
+
 static int l_version(lua_State *L) {
     lua_pushstring(L, ConnectionPool_version());
     return 1;
 }
+
+#define SETTER__VOID(DECL, TYPEDECL, CHECKTYPE, FN, META) \
+    static int DECL(lua_State *L) {                       \
+        TYPEDECL obj = CHECKTYPE(L, 1);                   \
+        FN(obj);                                          \
+        return 0;                                         \
+    }
 
 #define SETTER__INT(DECL, TYPEDECL, CHECKTYPE, FN, META) \
     static int DECL(lua_State *L) {                      \
@@ -62,6 +98,13 @@ static int l_version(lua_State *L) {
         TYPEDECL obj = CHECKTYPE(L, 1);                  \
         lua_pushinteger(L, FN(obj));                     \
         return 1;                                        \
+    }
+
+#define GETTER__STRING(DECL, TYPEDECL, CHECKTYPE, FN, META) \
+    static int DECL(lua_State *L) {                         \
+        TYPEDECL obj = CHECKTYPE(L, 1);                     \
+        lua_pushstring(L, FN(obj));                         \
+        return 1;                                           \
     }
 
 #define GETTER__BOOL(DECL, TYPEDECL, CHECKTYPE, FN, META) \
@@ -86,6 +129,14 @@ static int l_version(lua_State *L) {
         return 1;                                           \
     }
 
+#define GETTER__URL(DECL, TYPEDECL, CHECKTYPE, FN, META) \
+    static int DECL(lua_State *L) {                      \
+        TYPEDECL obj = CHECKTYPE(L, 1);                  \
+        URL_T url = FN(obj);                             \
+        push_handle(L, url, URL_MT);                     \
+        return 1;                                        \
+    }
+
 #define SETTER(KIND, TYPE, FN)                                          \
     SETTER__##KIND(                                                     \
         l_##TYPE##_##FN, TYPE##_T, check_##TYPE, TYPE##_##FN, TYPE##_MT \
@@ -95,6 +146,32 @@ static int l_version(lua_State *L) {
     GETTER__##KIND(                                                     \
         l_##TYPE##_##FN, TYPE##_T, check_##TYPE, TYPE##_##FN, TYPE##_MT \
     )
+
+/*
+--------------
+Enumerations
+--------------
+*/
+
+static EnumMap transactionType[] = {
+    { "DEFAULT", TRANSACTION_DEFAULT },
+    { "READ_UNCOMMITTED", TRANSACTION_READ_UNCOMMITTED },
+    { "READ_COMMITTED", TRANSACTION_READ_COMMITTED },
+    { "REPEATABLE_READ", TRANSACTION_REPEATABLE_READ },
+    { "SERIALIZABLE", TRANSACTION_SERIALIZABLE },
+    { "IMMEDIATE", TRANSACTION_IMMEDIATE },
+    { "EXCLUSIVE", TRANSACTION_EXCLUSIVE },
+    { 0 },
+};
+
+static EnumMap connectionType[] = {
+    { "NONE", CONNECTIONPOOL_NONE },
+    { "SQLITE", CONNECTIONPOOL_SQLITE },
+    { "MYSQL", CONNECTIONPOOL_MYSQL },
+    { "POSTGRESQL", CONNECTIONPOOL_POSTGRESQL },
+    { "ORACLE", CONNECTIONPOOL_ORACLE },
+    { 0 },
+};
 
 /*
 --------------
@@ -139,25 +216,9 @@ static int l_ConnectionPool__gc(lua_State *L) {
 /* pool.type -> string */
 static int l_ConnectionPool_getType(lua_State *L) {
     ConnectionPool_T pool = check_ConnectionPool(L, 1);
-
-    switch (ConnectionPool_getType(pool)) {
-        /* clang-format off */
-    case MYSQL_TYPE:      lua_pushliteral(L, "mysql");      break;
-    case POSTGRESQL_TYPE: lua_pushliteral(L, "postgresql"); break;
-    case SQLITE_TYPE:     lua_pushliteral(L, "sqlite");     break;
-    case ORACLE_TYPE:     lua_pushliteral(L, "oracle");     break;
-    default:              lua_pushliteral(L, "unknown");    break;
-        /* clang-format on */
-    }
-
-    return 1;
-}
-
-/* pool.url -> url userdata */
-static int l_ConnectionPool_getURL(lua_State *L) {
-    ConnectionPool_T pool = check_ConnectionPool(L, 1);
-    URL_T url = ConnectionPool_getURL(pool);
-    push_handle(L, url, URL_MT);
+    int value = ConnectionPool_getType(pool);
+    const char *name = map_enum_name(value, connectionType);
+    lua_pushstring(L, name ? name : "unknown");
     return 1;
 }
 
@@ -196,7 +257,7 @@ static int l_ConnectionPool_getConnectionOrException(lua_State *L) {
 
     TRY c = ConnectionPool_getConnectionOrException(pool);
     CATCH(SQLException)
-    return luaL_error(
+    RETURN luaL_error(
         L, "getConnectionOrException: %s", Exception_frame.message
     );
     END_TRY;
@@ -244,16 +305,7 @@ GETTER(INT, ConnectionPool, size)
 GETTER(INT, ConnectionPool, active)
 GETTER(BOOL, ConnectionPool, isFull)
 GETTER(HANDLE, ConnectionPool, getHandle)
-
-static int call_method(lua_State *L, const char *obj, luaL_Reg *methods) {
-    const char *str = luaL_checkstring(L, 2);
-
-    for (int i = 0; methods[i].name; i++)
-        if (0 == strcmp(str, methods[i].name))
-            return methods[i].func(L);
-
-    return luaL_error(L, "Unknown %s method '%s'.", obj, str);
-}
+GETTER(URL, ConnectionPool, getURL)
 
 static int l_ConnectionPool__index(lua_State *L) {
     static luaL_Reg getters[] = {
@@ -297,5 +349,185 @@ static const luaL_Reg pool_methods[] = {
     { "__gc", l_ConnectionPool__gc },
     { "__index", l_ConnectionPool__index },
     { "__newindex", l_ConnectionPool__newindex },
+    { NULL, NULL }
+};
+
+/*
+--------------
+Connection
+--------------
+*/
+
+static int l_isSupported(lua_State *L) {
+    const char *url = luaL_checkstring(L, 1);
+    lua_pushboolean(L, Connection_isSupported(url));
+    return 1;
+}
+
+static int l_Connection_setFetchSize(lua_State *L) {
+    Connection_T obj = check_Connection(L, 1);
+    int value = (int)luaL_checkinteger(L, 3);
+
+    if (value <= 0)
+        return luaL_error(L, "Fetch size must larger than 0.");
+
+    Connection_setFetchSize(obj, value);
+    return 0;
+}
+
+static int l_Connection_beginTransaction(lua_State *L) {
+    Connection_T obj = check_Connection(L, 1);
+    lua_CFunction func = lua_tocfunction(L, 2);
+    int type = TRANSACTION_DEFAULT;
+
+    if (lua_type(L, func ? 3 : 2) == LUA_TSTRING) {
+        const char *name = lua_tostring(L, 2);
+        type = map_enum(name, transactionType);
+    }
+
+    TRY Connection_beginTransactionType(obj, type);
+    CATCH(SQLException)
+    RETURN luaL_error(L, "beginTransactionType: %s", Exception_frame.message);
+    END_TRY;
+
+    if (func == 0)
+        return 0;
+
+    lua_pushvalue(L, 2);
+
+    if (lua_pcall(L, 0, 1, 0) != LUA_OK) {
+        TRY Connection_rollback(obj);
+        CATCH(SQLException)
+        RETURN luaL_error(
+            L, "beginTransactionType: %s", Exception_frame.message
+        );
+        END_TRY;
+
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    TRY Connection_commit(obj);
+    CATCH(SQLException)
+    RETURN luaL_error(L, "beginTransactionType: %s", Exception_frame.message);
+    END_TRY;
+
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int l_Connection_execute(lua_State *L) {
+    return luaL_error(L, "Unimplemented");
+}
+
+static int l_Connection_query(lua_State *L) {
+    return luaL_error(L, "Unimplemented");
+}
+
+static int l_Connection_ping(lua_State *L) {
+    Connection_T obj = check_Connection(L, 1);
+    lua_pushboolean(L, Connection_ping(obj));
+    return 1;
+}
+
+static int l_Connection_clear(lua_State *L) {
+    Connection_T obj = check_Connection(L, 1);
+    Connection_clear(obj);
+    return 0;
+}
+
+static int l_Connection_commit(lua_State *L) {
+    Connection_T obj = check_Connection(L, 1);
+
+    TRY { Connection_commit(obj); }
+    CATCH(SQLException)
+    RETURN luaL_error(L, "Connection_commit: %s", Exception_frame.message);
+    END_TRY;
+
+    return 0;
+}
+
+static int l_Connection_rollback(lua_State *L) {
+    Connection_T obj = check_Connection(L, 1);
+
+    TRY { Connection_rollback(obj); }
+    CATCH(SQLException)
+    RETURN luaL_error(L, "Connection_rollback: %s", Exception_frame.message);
+    END_TRY;
+
+    return 0;
+}
+
+static int l_Connection_close(lua_State *L) {
+    LuaHandle *ud = luaL_checkudata(L, 1, Connection_MT);
+
+    if (ud->handle) {
+        Connection_close(ud->handle);
+        ud->handle = NULL;
+    }
+
+    return 0;
+}
+
+static int l_Connection__gc(lua_State *L) { return l_Connection_close(L); }
+
+SETTER(INT, Connection, setQueryTimeout)
+SETTER(INT, Connection, setMaxRows)
+SETTER(HANDLE, Connection, setHandle)
+
+GETTER(INT, Connection, getQueryTimeout)
+GETTER(INT, Connection, getMaxRows)
+GETTER(INT, Connection, getFetchSize)
+GETTER(URL, Connection, getURL)
+GETTER(STRING, Connection, getLastError)
+GETTER(INT, Connection, lastRowId)
+GETTER(INT, Connection, rowsChanged)
+GETTER(BOOL, Connection, inTransaction)
+GETTER(HANDLE, Connection, getHandle)
+
+static int l_Connection__index(lua_State *L) {
+    static luaL_Reg getters[] = {
+        { "getQueryTimeout", l_Connection_getQueryTimeout },
+        { "getMaxRows", l_Connection_getMaxRows },
+        { "getFetchSize", l_Connection_getFetchSize },
+        { "getURL", l_Connection_getURL },
+        { "getLastError", l_Connection_getLastError },
+        { "lastRowId", l_Connection_lastRowId },
+        { "rowsChanged", l_Connection_rowsChanged },
+        { "inTransaction", l_Connection_inTransaction },
+        { "ping", l_Connection_ping },
+        { "handle", l_Connection_getHandle },
+        { 0 },
+    };
+
+    return call_method(L, "Connection_T", getters);
+}
+
+static int l_Connection__newindex(lua_State *L) {
+    static luaL_Reg setters[] = {
+        { "setQueryTimeout", l_Connection_setQueryTimeout },
+        { "setMaxRows", l_Connection_setMaxRows },
+        { "setFetchSize", l_Connection_setFetchSize },
+        { "clear", l_Connection_clear },
+        { "commit", l_Connection_commit },
+        { "rollback", l_Connection_rollback },
+        { "setHandle", l_Connection_setHandle },
+        { "handle", l_Connection_setHandle },
+        { 0 },
+    };
+
+    return call_method(L, "Connection_T", setters);
+}
+
+static const luaL_Reg Connection_methods[] = {
+    { "transaction", l_Connection_transaction },
+    { "commit", l_Connection_commit },
+    { "rollback", l_Connection_rollback },
+    { "execute", l_Connection_execute },
+    { "query", l_Connection_query },
+    { "close", l_Connection_close },
+    { "__gc", l_Connection__gc },
+    { "__index", l_Connection__index },
+    { "__newindex", l_Connection__newindex },
     { NULL, NULL }
 };
