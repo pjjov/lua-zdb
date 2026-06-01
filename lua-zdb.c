@@ -11,7 +11,7 @@
 #include <lua.h>
 #include <lualib.h>
 
-#include <zdb/zdb.h>
+#include <zdb.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -702,7 +702,7 @@ GETTER(INT, ResultSet, getFetchSize)
 static int l_ResultSet__index(lua_State *L) {
     static luaL_Reg getters[] = {
         { "columns", l_ResultSet_columns },
-        { "getFetchSize", l_ResultSet_getFetchSize },
+        { "fetch_size", l_ResultSet_getFetchSize },
         { "handle", l_ResultSet_getHandle },
         { 0 },
     };
@@ -712,7 +712,7 @@ static int l_ResultSet__index(lua_State *L) {
 
 static int l_ResultSet__newindex(lua_State *L) {
     static luaL_Reg setters[] = {
-        { "setFetchSize", l_ResultSet_setFetchSize },
+        { "fetch_size", l_ResultSet_setFetchSize },
         { "handle", l_ResultSet_setHandle },
         { 0 },
     };
