@@ -401,12 +401,69 @@ static int l_Connection_transaction(lua_State *L) {
     return 1;
 }
 
+static const char *format_sql(lua_State *L, int argi, const char *sql) {
+    luaL_Buffer b;
+    luaL_buffinit(L, &b);
+
+    const char *p = sql;
+    const char *q;
+
+    while ((q = strchr(p, '?')) != NULL && argi <= lua_gettop(L)) {
+        /* Copy text before '?' */
+        luaL_addlstring(&b, p, (size_t)(q - p));
+
+        /* Substitute argument */
+        const char *val = lua_tostring(L, argi++);
+        luaL_addstring(&b, val ? val : "");
+
+        p = q + 1;
+    }
+
+    /* Copy remainder */
+    luaL_addstring(&b, p);
+
+    luaL_pushresult(&b);
+    return lua_tostring(L, -1);
+}
+
 static int l_Connection_execute(lua_State *L) {
-    return luaL_error(L, "Unimplemented");
+    Connection_T obj = check_Connection(L, 1);
+    const char *sql = luaL_checkstring(L, 2);
+
+    int argc = lua_gettop(L) - 2;
+    const char *formatted = argc > 0 ? format_sql(L, 3, sql) : sql;
+
+    TRY Connection_execute(obj, "%s", formatted);
+    CATCH(SQLException)
+    luaL_error(L, "Connection_execute failed: %s", Exception_frame.message);
+    END_TRY;
+
+    if (formatted != sql)
+        lua_pop(L, 1);
+
+    return 0;
 }
 
 static int l_Connection_query(lua_State *L) {
-    return luaL_error(L, "Unimplemented");
+    Connection_T obj = check_Connection(L, 1);
+    const char *sql = luaL_checkstring(L, 2);
+    ResultSet_T out;
+
+    int argc = lua_gettop(L) - 2;
+    const char *formatted = argc > 0 ? format_sql(L, 3, sql) : sql;
+
+    TRY out = Connection_executeQuery(obj, "%s", formatted);
+    CATCH(SQLException)
+    luaL_error(
+        L, "Connection_executeQuery failed: %s", Exception_frame.message
+    );
+    END_TRY;
+
+    if (formatted != sql)
+        lua_pop(L, 1);
+
+    push_handle(L, out, ResultSet_MT);
+    return 1;
 }
 
 static int l_Connection_prepare(lua_State *L) {
@@ -414,7 +471,7 @@ static int l_Connection_prepare(lua_State *L) {
     const char *sql = luaL_checkstring(L, 2);
     PreparedStatement_T out;
 
-    TRY out = Connection_prepareStatement(obj, sql);
+    TRY out = Connection_prepareStatement(obj, "%s", sql);
     ELSE luaL_error(
         L, "Failed to prepare statement: %s", Exception_frame.message
     );
@@ -823,7 +880,7 @@ static int l_PreparedStatement_execute(lua_State *L) {
 
 static int l_PreparedStatement_query(lua_State *L) {
     PreparedStatement_T obj = check_PreparedStatement(L, 1);
-    ResultSet_T *result;
+    ResultSet_T result;
 
     TRY result = PreparedStatement_executeQuery(obj);
     ELSE luaL_error(
