@@ -37,7 +37,7 @@ build = {
   type = "builtin",
 
   modules = {
-    zdb = {
+    ["lua-zdb"] = {
       sources = {
         "lua-zdb.c"
       },
