@@ -29,13 +29,13 @@ Lua bindings for libzdb.
 Using LuaRocks:
 
 ```bash
-luarocks install zdb
+luarocks install lua-zdb
 ```
 
 ## Quick Start
 
 ```lua
-local zdb = require("zdb")
+local zdb = require("lua-zdb")
 
 local pool = zdb.ConnectionPool(
     "mysql://user:password@localhost/database"
